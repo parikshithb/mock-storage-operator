@@ -33,7 +33,7 @@ spec:
             - --metrics-bind-address=:8080
           env:
             - name: PROVISIONER_NAME
-              value: "kubernetes.io/no-provisioner"
+              value: "k8s.io/minikube-hostpath"
           ports:
             - name: metrics
               containerPort: 8080

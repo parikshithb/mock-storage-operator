@@ -123,7 +123,7 @@ func (r *SecondaryReconciler) Reconcile() (ctrl.Result, error) {
 // getPVCList retrieves and validates the PVC list
 func (r *SecondaryReconciler) getPVCList() (*corev1.PersistentVolumeClaimList, error) {
 	r.logger.V(1).Info("Getting PVC list")
-	
+
 	if r.vgr.Spec.Source.Selector == nil {
 		r.logger.Info("No PVC selector specified")
 		return nil, fmt.Errorf("no PVC selector specified")
@@ -134,9 +134,10 @@ func (r *SecondaryReconciler) getPVCList() (*corev1.PersistentVolumeClaimList, e
 		return nil, fmt.Errorf("invalid pvcSelector: %w", err)
 	}
 
+	// A global VolumeGroupReplication lives in the operator namespace. Its PVCs
+	// are in the application namespaces, so the selector is matched cluster-wide.
 	pvcList := &corev1.PersistentVolumeClaimList{}
 	if err := r.client.List(r.ctx, pvcList,
-		client.InNamespace(r.vgr.Namespace),
 		client.MatchingLabelsSelector{Selector: sel}); err != nil {
 		return nil, err
 	}
@@ -147,7 +148,7 @@ func (r *SecondaryReconciler) getPVCList() (*corev1.PersistentVolumeClaimList, e
 // getConfiguration extracts configuration from VGRClass
 func (r *SecondaryReconciler) getConfiguration() *SecondaryConfig {
 	r.logger.V(1).Info("Extracting configuration from VGRClass")
-	
+
 	config := &SecondaryConfig{
 		SchedulingInterval: "5m",
 		StorageClassName:   "standard",
@@ -187,7 +188,7 @@ func (r *SecondaryReconciler) getConfiguration() *SecondaryConfig {
 // handleFinalSync processes final sync if annotation is present
 func (r *SecondaryReconciler) handleFinalSync(pvcList *corev1.PersistentVolumeClaimList, runFinalSync *bool) (*ctrl.Result, error) {
 	r.logger.V(1).Info("Checking if final sync should be run")
-	
+
 	finalSyncHandler := NewFinalSyncHandler(r.ctx, r.client, r.logger, r.vgr, r.vsHandler)
 
 	if !finalSyncHandler.ShouldRunFinalSync() {
@@ -200,17 +201,17 @@ func (r *SecondaryReconciler) handleFinalSync(pvcList *corev1.PersistentVolumeCl
 		if err != nil {
 			return nil, err
 		}
-		
+
 		if allComplete {
 			return nil, nil
 		}
 	}
-	
+
 	result, err := finalSyncHandler.ProcessFinalSync(pvcList)
 	if err != nil {
 		// Check if it's a "waiting" error
-		if err.Error() == "waiting for PVCs to terminate" || 
-		   err.Error() == fmt.Sprintf("PVC %s still in use", "") {
+		if err.Error() == "waiting for PVCs to terminate" ||
+			err.Error() == fmt.Sprintf("PVC %s still in use", "") {
 			requeue := ctrl.Result{RequeueAfter: finalSyncHandler.GetRequeueDuration()}
 			return &requeue, nil
 		}
@@ -270,7 +271,7 @@ func (r *SecondaryReconciler) reconcileReplicationDestinations(
 	config *SecondaryConfig,
 ) ([]corev1.LocalObjectReference, bool, error) {
 	r.logger.V(1).Info("Reconciling ReplicationDestinations for all PVCs", "pvcCount", len(pvcList.Items))
-	
+
 	protectedPVCs := []corev1.LocalObjectReference{}
 	allReady := true
 
@@ -310,7 +311,7 @@ func (r *SecondaryReconciler) reconcileReplicationDestinations(
 // handleLostPVC handles PVCs in Lost phase
 func (r *SecondaryReconciler) handleLostPVC(pvc *corev1.PersistentVolumeClaim) error {
 	r.logger.V(1).Info("Handling PVC in Lost phase", "pvcName", pvc.Name)
-	
+
 	if pvc.Annotations == nil {
 		return nil
 	}
@@ -331,7 +332,7 @@ func (r *SecondaryReconciler) handleLostPVC(pvc *corev1.PersistentVolumeClaim) e
 // getPVCConfiguration extracts per-PVC configuration
 func (r *SecondaryReconciler) getPVCConfiguration(pvc *corev1.PersistentVolumeClaim, defaultConfig *SecondaryConfig) *PVCConfig {
 	r.logger.V(2).Info("Extracting per-PVC configuration", "pvcName", pvc.Name)
-	
+
 	// Extract scheduling interval from annotation (default to config value if not set)
 	schedulingInterval := defaultConfig.SchedulingInterval
 	if interval, ok := pvc.Annotations["replication.storage.openshift.io/scheduling-interval"]; ok && interval != "" {
@@ -420,7 +421,7 @@ func (r *SecondaryReconciler) logReplicationDestinationStatus(
 // updateStatus updates VGR status and conditions
 func (r *SecondaryReconciler) updateStatus(protectedPVCs []corev1.LocalObjectReference, allReady bool) error {
 	r.logger.V(1).Info("Updating VGR status", "protectedPVCs", len(protectedPVCs), "allReady", allReady)
-	
+
 	// If VGR is already in Secondary state, clear all conditions
 	if r.vgr.Status.State == volrep.SecondaryState {
 		r.logger.Info("VGR already in Secondary state, clearing conditions")
