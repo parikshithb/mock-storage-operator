@@ -314,21 +314,18 @@ func (v *VSHandler) ReconcileRS(
 	}
 	if isTerminating {
 		l.Info("PVC is terminating, creating temporary PVC and deleting ReplicationSource")
+
+		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace, false); err != nil {
+			l.Error(err, "Failed to create temporary PVC for terminating PVC")
+			return nil, err
+		}
+
+		if err := v.DeleteRS(pvcName, pvcNamespace); err != nil {
+			l.Error(err, "Failed to delete ReplicationSource for terminating PVC")
+			return nil, err
+		}
+
 		return nil, nil
-
-		// Create temporary PVC from terminating PVC
-		// if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace); err != nil {
-		// 	l.Error(err, "Failed to create temporary PVC for terminating PVC")
-		// 	return nil, err
-		// }
-
-		// // Delete the RS
-		// if err := v.DeleteRS(pvcName); err != nil {
-		// 	l.Error(err, "Failed to delete ReplicationSource for terminating PVC")
-		// 	return nil, err
-		// }
-
-		// return nil, nil
 	}
 
 	// Validate that the PSK secret exists
