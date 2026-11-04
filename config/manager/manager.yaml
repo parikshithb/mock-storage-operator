@@ -24,8 +24,8 @@ spec:
       serviceAccountName: mock-storage-operator-controller-manager
       containers:
         - name: manager
-          image: quay.io/bmekhiss/mock-storage-operator:latest
-          imagePullPolicy: Always
+          image: localhost/mock-storage-operator:latest
+          imagePullPolicy: Never
           command: [/manager]
           args:
             - --leader-elect
