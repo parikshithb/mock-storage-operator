@@ -459,7 +459,6 @@ func (v *VSHandler) DeleteRS(pvcName, pvcNamespace string) error {
 		Name:      rsName,
 		Namespace: pvcNamespace,
 	}, rs)
-
 	if err != nil {
 		if kerrors.IsNotFound(err) {
 			v.log.V(1).Info("ReplicationSource not found, nothing to delete", "name", rsName, "namespace", pvcNamespace)
@@ -486,7 +485,6 @@ func (v *VSHandler) DeleteRD(pvcName, pvcNamespace string) error {
 		Name:      rdName,
 		Namespace: pvcNamespace,
 	}, rd)
-
 	if err != nil {
 		if kerrors.IsNotFound(err) {
 			v.log.V(1).Info("ReplicationDestination not found, nothing to delete", "name", rdName, "namespace", pvcNamespace)

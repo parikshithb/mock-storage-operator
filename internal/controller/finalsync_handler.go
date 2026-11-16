@@ -10,12 +10,13 @@ import (
 	volrep "github.com/csi-addons/kubernetes-csi-addons/api/replication.storage/v1alpha1"
 	"github.com/go-logr/logr"
 	"github.com/ramendr/mock-storage-operator/internal/volsync"
-	ramendrv1alpha1 "github.com/ramendr/ramen/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	ramendrv1alpha1 "github.com/ramendr/ramen/api/v1alpha1"
 )
 
 // FinalSyncHandler handles final sync operations for VolumeGroupReplication
@@ -49,7 +50,7 @@ func (h *FinalSyncHandler) ShouldRunFinalSync() bool {
 	// Get VRG name and namespace from VGR labels
 	vrgName := h.vgr.Labels["ramendr.openshift.io/owner-name"]
 	vrgNamespace := h.vgr.Labels["ramendr.openshift.io/owner-namespace-name"]
-	
+
 	if vrgName == "" || vrgNamespace == "" {
 		h.logger.V(1).Info("VRG owner labels not found on VGR, skipping final sync check")
 		return false
