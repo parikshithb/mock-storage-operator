@@ -313,15 +313,11 @@ func (v *VSHandler) ReconcileRS(
 		return nil, err
 	}
 	if isTerminating {
-		l.Info("PVC is terminating, creating temporary PVC and deleting ReplicationSource")
+		l.Info("PVC is terminating, deleting ReplicationSource")
 
-		// The temporary PVC owns the PV once the claimRef is repointed, so the
-		// original PVC must be released or it blocks the secondary transition.
-		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace, true); err != nil {
-			l.Error(err, "Failed to create temporary PVC for terminating PVC")
-			return nil, err
-		}
-
+		// Only delete the source. Its pod is what holds the claim open. A
+		// temporary PVC belongs to the restore side; creating one here makes the
+		// VRG protect it, which blocks the secondary transition.
 		if err := v.DeleteRS(pvcName, pvcNamespace); err != nil {
 			l.Error(err, "Failed to delete ReplicationSource for terminating PVC")
 			return nil, err
