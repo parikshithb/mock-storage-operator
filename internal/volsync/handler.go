@@ -315,7 +315,9 @@ func (v *VSHandler) ReconcileRS(
 	if isTerminating {
 		l.Info("PVC is terminating, creating temporary PVC and deleting ReplicationSource")
 
-		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace, false); err != nil {
+		// The temporary PVC owns the PV once the claimRef is repointed, so the
+		// original PVC must be released or it blocks the secondary transition.
+		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace, true); err != nil {
 			l.Error(err, "Failed to create temporary PVC for terminating PVC")
 			return nil, err
 		}
