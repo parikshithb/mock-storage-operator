@@ -117,7 +117,7 @@ func (v *VSHandler) ReconcileRD(
 		l.Info("App PVC is terminating, creating temporary PVC", "pvcName", pvcName)
 
 		// Create temporary PVC from terminating PVC
-		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace, true); err != nil {
+		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace); err != nil {
 			l.Error(err, "Failed to create temporary PVC for terminating PVC")
 			return nil, err
 		}
@@ -315,9 +315,7 @@ func (v *VSHandler) ReconcileRS(
 	if isTerminating {
 		l.Info("PVC is terminating, creating temporary PVC and deleting ReplicationSource")
 
-		// The temporary PVC owns the PV once the claimRef is repointed, so the
-		// original PVC must be released or it blocks the secondary transition.
-		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace, true); err != nil {
+		if err := v.CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace); err != nil {
 			l.Error(err, "Failed to create temporary PVC for terminating PVC")
 			return nil, err
 		}
@@ -901,7 +899,7 @@ func (v *VSHandler) getPVFromPVC(pvcName, pvcNamespace string) (*corev1.Persiste
 
 // CreateTemporaryPVCFromTerminating creates a temporary PVC from a terminating PVC
 // and updates the PV claimRef to point to the temporary PVC
-func (v *VSHandler) CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace string, rmFinalizer bool) error {
+func (v *VSHandler) CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace string) error {
 	l := v.log.WithValues("pvcName", pvcName, "namespace", pvcNamespace)
 
 	// Get the terminating PVC
@@ -1002,11 +1000,9 @@ func (v *VSHandler) CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace stri
 		l.Info("PV claimRef already points to temporary PVC", "pvName", pv.Name, "tmpPVCName", tmpPVCName)
 	}
 
-	if !rmFinalizer {
-		l.Info("Finalizer removal not required", "pvcName", pvcName)
-		return nil
-	}
-	// Remove finalizer from the original terminating PVC
+	// The temporary PVC owns the PV now, so the original has nothing left to
+	// protect. Holding the finalizer keeps it terminating and blocks the
+	// VolumeReplicationGroup secondary transition.
 	err = v.removeFinalizerFromPVC(pvcName, pvcNamespace)
 	if err != nil {
 		return fmt.Errorf("failed to remove finalizer from terminating PVC: %w", err)

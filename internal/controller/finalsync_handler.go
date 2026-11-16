@@ -260,7 +260,7 @@ func (h *FinalSyncHandler) handleTerminatingPVC(pvc *corev1.PersistentVolumeClai
 	h.logger.Info("PVC is terminating, creating temporary PVC", "pvcName", pvc.Name)
 
 	// Create temporary PVC from terminating PVC
-	if err := h.vsHandler.CreateTemporaryPVCFromTerminating(pvc.Name, pvc.Namespace, false); err != nil {
+	if err := h.vsHandler.CreateTemporaryPVCFromTerminating(pvc.Name, pvc.Namespace); err != nil {
 		h.logger.Error(err, "Failed to create temporary PVC for terminating PVC", "pvcName", pvc.Name)
 		return err
 	}
