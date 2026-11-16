@@ -935,7 +935,17 @@ func (v *VSHandler) CreateTemporaryPVCFromTerminating(pvcName, pvcNamespace stri
 	}
 	tmpAnnotations[TemporaryPVCAnnotation] = "not reconcilable; used only to hold the main PVC info for restore"
 
-	tmpLabels := pvc.Labels
+	// Copy only the labels this operator selects on. Application labels are left
+	// off so the VRG pvcSelector does not match the temporary PVC and protect it,
+	// which would block the VolumeReplicationGroup secondary transition.
+	tmpLabels := make(map[string]string)
+
+	for key, value := range pvc.Labels {
+		if strings.HasPrefix(key, "ramendr.openshift.io/") ||
+			strings.HasPrefix(key, "volumegroupreplication-owner") {
+			tmpLabels[key] = value
+		}
+	}
 
 	// Create the temporary PVC
 	tmpPVC := &corev1.PersistentVolumeClaim{
