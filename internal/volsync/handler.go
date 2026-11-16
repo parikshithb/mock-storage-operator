@@ -571,8 +571,9 @@ func (v *VSHandler) listByOwner(list client.ObjectList) error {
 	matchLabels := map[string]string{
 		VGROwnerLabel: v.owner.GetName(),
 	}
+	// Not namespace scoped. The VolumeGroupReplication lives in the operator
+	// namespace while the resources it owns live in the application namespaces.
 	listOptions := []client.ListOption{
-		client.InNamespace(v.owner.GetNamespace()),
 		client.MatchingLabels(matchLabels),
 	}
 
