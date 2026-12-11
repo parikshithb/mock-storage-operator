@@ -604,58 +604,67 @@ func (v *VSHandler) listByOwner(list client.ObjectList) error {
 	return nil
 }
 
-// DeleteRSByLabel deletes all ReplicationSources with the owner label
-func (v *VSHandler) DeleteRSByLabel() error {
+// DeleteRSByLabel deletes all ReplicationSources with the owner label, returning the PVC
+// identities they protected (name/namespace match the ReplicationSource's own), for callers
+// that need to act on those PVCs afterwards without relying on the PVC's own labels.
+func (v *VSHandler) DeleteRSByLabel() ([]types.NamespacedName, error) {
 	rsList := &volsyncv1alpha1.ReplicationSourceList{}
 	if err := v.listByOwner(rsList); err != nil {
-		return err
+		return nil, err
 	}
 
+	pvcKeys := make([]types.NamespacedName, 0, len(rsList.Items))
 	for i := range rsList.Items {
 		rs := &rsList.Items[i]
+		pvcKeys = append(pvcKeys, types.NamespacedName{Name: rs.Name, Namespace: rs.Namespace})
 		v.log.Info("Deleting ReplicationSource", "name", rs.Name, "namespace", rs.Namespace)
 		if err := v.client.Delete(v.ctx, rs); err != nil && !kerrors.IsNotFound(err) {
 			v.log.Error(err, "Failed to delete ReplicationSource", "name", rs.Name, "namespace", rs.Namespace)
-			return fmt.Errorf("failed to delete ReplicationSource %s/%s: %w", rs.Namespace, rs.Name, err)
+			return nil, fmt.Errorf("failed to delete ReplicationSource %s/%s: %w", rs.Namespace, rs.Name, err)
 		}
 	}
 
 	v.log.Info("Deleted ReplicationSources", "count", len(rsList.Items))
-	return nil
+	return pvcKeys, nil
 }
 
-// DeleteRDByLabel deletes all ReplicationDestinations with the owner label
-func (v *VSHandler) DeleteRDByLabel() error {
+// DeleteRDByLabel deletes all ReplicationDestinations with the owner label, returning the
+// PVC identities they protected (name/namespace match the ReplicationDestination's own).
+func (v *VSHandler) DeleteRDByLabel() ([]types.NamespacedName, error) {
 	rdList := &volsyncv1alpha1.ReplicationDestinationList{}
 	if err := v.listByOwner(rdList); err != nil {
-		return err
+		return nil, err
 	}
 
+	pvcKeys := make([]types.NamespacedName, 0, len(rdList.Items))
 	for i := range rdList.Items {
 		rd := &rdList.Items[i]
+		pvcKeys = append(pvcKeys, types.NamespacedName{Name: rd.Name, Namespace: rd.Namespace})
 		v.log.Info("Deleting ReplicationDestination", "name", rd.Name, "namespace", rd.Namespace)
 		if err := v.client.Delete(v.ctx, rd); err != nil && !kerrors.IsNotFound(err) {
 			v.log.Error(err, "Failed to delete ReplicationDestination", "name", rd.Name, "namespace", rd.Namespace)
-			return fmt.Errorf("failed to delete ReplicationDestination %s/%s: %w", rd.Namespace, rd.Name, err)
+			return nil, fmt.Errorf("failed to delete ReplicationDestination %s/%s: %w", rd.Namespace, rd.Name, err)
 		}
 	}
 
 	v.log.Info("Deleted ReplicationDestinations", "count", len(rdList.Items))
-	return nil
+	return pvcKeys, nil
 }
 
-// DeletePVCsByLabel deletes all PVCs with the volumegroupreplication-owner label
-func (v *VSHandler) DeletePVCsByLabel() error {
-	pvcList := &corev1.PersistentVolumeClaimList{}
-
-	// List PVCs with the owner label
-	labelSelector := client.MatchingLabels{VGROwnerLabel: v.owner.GetName()}
-	if err := v.client.List(v.ctx, pvcList, labelSelector); err != nil {
-		return fmt.Errorf("failed to list PVCs by label: %w", err)
-	}
-
-	for i := range pvcList.Items {
-		pvc := &pvcList.Items[i]
+// DeletePVCs deletes the given PVCs (secondary only). pvcKeys is derived from the RS/RD this
+// VGR owned (see DeleteRSByLabel/DeleteRDByLabel), not from the PVC's own labels: Ramen's own
+// VRG controller clears the volumegroupreplication-owner label from the PVC as part of its
+// own PVC-unprotect step, which can already have happened by the time this VGR is deleted.
+func (v *VSHandler) DeletePVCs(pvcKeys []types.NamespacedName) error {
+	count := 0
+	for _, key := range pvcKeys {
+		pvc := &corev1.PersistentVolumeClaim{}
+		if err := v.client.Get(v.ctx, key, pvc); err != nil {
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("failed to get PVC %s/%s: %w", key.Namespace, key.Name, err)
+		}
 
 		if pvc.Spec.VolumeName != "" {
 			pv := &corev1.PersistentVolume{}
@@ -686,32 +695,27 @@ func (v *VSHandler) DeletePVCsByLabel() error {
 			v.log.Error(err, "Failed to delete PVC", "name", pvc.Name, "namespace", pvc.Namespace)
 			return fmt.Errorf("failed to delete PVC %s/%s: %w", pvc.Namespace, pvc.Name, err)
 		}
+		count++
 	}
 
-	v.log.Info("Deleted PVCs", "count", len(pvcList.Items))
+	v.log.Info("Deleted PVCs", "count", count)
 	return nil
 }
 
-// RemoveFinalizersFromPVCsByLabel removes finalizers from all PVCs with the volumegroupreplication-owner label
-// This is useful when transitioning from primary to secondary or vice versa
-func (v *VSHandler) RemoveFinalizersFromPVCsByLabel() error {
-	pvcList := &corev1.PersistentVolumeClaimList{}
-
-	// List PVCs with the owner label
-	labelSelector := client.MatchingLabels{VGROwnerLabel: v.owner.GetName()}
-	if err := v.client.List(v.ctx, pvcList, labelSelector); err != nil {
-		return fmt.Errorf("failed to list PVCs by label: %w", err)
-	}
-
-	for i := range pvcList.Items {
-		pvc := &pvcList.Items[i]
-		if err := v.removeFinalizerFromPVC(pvc.Name, pvc.Namespace); err != nil {
-			v.log.Error(err, "Failed to remove finalizer from PVC", "name", pvc.Name, "namespace", pvc.Namespace)
-			return fmt.Errorf("failed to remove finalizer from PVC %s/%s: %w", pvc.Namespace, pvc.Name, err)
+// RemoveFinalizersFromPVCs removes finalizers from the given PVCs. Useful when transitioning
+// from primary to secondary or vice versa. See DeletePVCs for why pvcKeys comes from the
+// RS/RD this VGR owned rather than from a PVC-side label lookup.
+func (v *VSHandler) RemoveFinalizersFromPVCs(pvcKeys []types.NamespacedName) error {
+	count := 0
+	for _, key := range pvcKeys {
+		if err := v.removeFinalizerFromPVC(key.Name, key.Namespace); err != nil {
+			v.log.Error(err, "Failed to remove finalizer from PVC", "name", key.Name, "namespace", key.Namespace)
+			return fmt.Errorf("failed to remove finalizer from PVC %s/%s: %w", key.Namespace, key.Name, err)
 		}
+		count++
 	}
 
-	v.log.Info("Removed finalizers from PVCs", "count", len(pvcList.Items))
+	v.log.Info("Removed finalizers from PVCs", "count", count)
 	return nil
 }
 

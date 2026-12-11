@@ -7,6 +7,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/ramendr/mock-storage-operator/internal/volsync"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -42,18 +43,24 @@ func (r *DeleteReconciler) Reconcile() (ctrl.Result, error) {
 	// Create VSHandler to delete resources by label
 	vsHandler := volsync.NewVSHandler(r.ctx, r.client, r.logger, r.vgr, "")
 
-	// Delete all ReplicationSources with the owner label
-	if err := r.deleteReplicationSources(vsHandler); err != nil {
+	// Delete all ReplicationSources with the owner label, keeping track of which PVCs they protected
+	rsKeys, err := r.deleteReplicationSources(vsHandler)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Delete all ReplicationDestinations with the owner label
-	if err := r.deleteReplicationDestinations(vsHandler); err != nil {
+	// Delete all ReplicationDestinations with the owner label, same as above
+	rdKeys, err := r.deleteReplicationDestinations(vsHandler)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Handle PVC deletion based on replication state
-	if err := r.handlePVCDeletion(vsHandler); err != nil {
+	// Handle PVC deletion based on replication state. The PVCs to act on come from the
+	// RS/RD we just deleted, not from a PVC-side label lookup: Ramen's own VRG controller
+	// clears the volumegroupreplication-owner label from the PVC as part of its own
+	// PVC-unprotect step, which can already have happened by the time this VGR is deleted,
+	// leaving a label-based PVC lookup empty and the PVC's finalizer stuck forever.
+	if err := r.handlePVCDeletion(vsHandler, mergePVCKeys(rsKeys, rdKeys)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -66,54 +73,76 @@ func (r *DeleteReconciler) Reconcile() (ctrl.Result, error) {
 	return ctrl.Result{}, nil
 }
 
-// deleteReplicationSources deletes all ReplicationSources with the owner label
-func (r *DeleteReconciler) deleteReplicationSources(vsHandler *volsync.VSHandler) error {
-	if err := vsHandler.DeleteRSByLabel(); err != nil {
-		r.logger.Error(err, "Failed to delete ReplicationSources by label")
-		return err
+// mergePVCKeys dedupes PVC identities coming from both the deleted ReplicationSources and
+// ReplicationDestinations (a PVC normally only has one of the two, but this stays correct
+// even if both existed briefly during a primary/secondary transition).
+func mergePVCKeys(keySets ...[]types.NamespacedName) []types.NamespacedName {
+	seen := make(map[types.NamespacedName]struct{})
+	merged := make([]types.NamespacedName, 0)
+	for _, keys := range keySets {
+		for _, key := range keys {
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			merged = append(merged, key)
+		}
 	}
-	r.logger.Info("Successfully deleted ReplicationSources")
-	return nil
+	return merged
 }
 
-// deleteReplicationDestinations deletes all ReplicationDestinations with the owner label
-func (r *DeleteReconciler) deleteReplicationDestinations(vsHandler *volsync.VSHandler) error {
-	if err := vsHandler.DeleteRDByLabel(); err != nil {
+// deleteReplicationSources deletes all ReplicationSources with the owner label, returning
+// the PVC identities they protected (name/namespace match the ReplicationSource's own).
+func (r *DeleteReconciler) deleteReplicationSources(vsHandler *volsync.VSHandler) ([]types.NamespacedName, error) {
+	keys, err := vsHandler.DeleteRSByLabel()
+	if err != nil {
+		r.logger.Error(err, "Failed to delete ReplicationSources by label")
+		return nil, err
+	}
+	r.logger.Info("Successfully deleted ReplicationSources")
+	return keys, nil
+}
+
+// deleteReplicationDestinations deletes all ReplicationDestinations with the owner label,
+// returning the PVC identities they protected (name/namespace match the RD's own).
+func (r *DeleteReconciler) deleteReplicationDestinations(vsHandler *volsync.VSHandler) ([]types.NamespacedName, error) {
+	keys, err := vsHandler.DeleteRDByLabel()
+	if err != nil {
 		r.logger.Error(err, "Failed to delete ReplicationDestinations by label")
-		return err
+		return nil, err
 	}
 	r.logger.Info("Successfully deleted ReplicationDestinations")
-	return nil
+	return keys, nil
 }
 
 // handlePVCDeletion handles PVC deletion based on replication state
 // For secondary VGRs: delete PVCs
 // For primary VGRs: only remove finalizers (let Ramen handle PVC lifecycle)
-func (r *DeleteReconciler) handlePVCDeletion(vsHandler *volsync.VSHandler) error {
+func (r *DeleteReconciler) handlePVCDeletion(vsHandler *volsync.VSHandler, pvcKeys []types.NamespacedName) error {
 	if r.vgr.Spec.ReplicationState == volrep.Secondary {
-		return r.deletePVCs(vsHandler)
+		return r.deletePVCs(vsHandler, pvcKeys)
 	}
-	return r.removePVCFinalizers(vsHandler)
+	return r.removePVCFinalizers(vsHandler, pvcKeys)
 }
 
-// deletePVCs deletes all PVCs with the owner label (secondary only)
-func (r *DeleteReconciler) deletePVCs(vsHandler *volsync.VSHandler) error {
+// deletePVCs deletes the given PVCs (secondary only)
+func (r *DeleteReconciler) deletePVCs(vsHandler *volsync.VSHandler, pvcKeys []types.NamespacedName) error {
 	r.logger.Info("Deleting PVCs for secondary VGR")
-	if err := vsHandler.DeletePVCsByLabel(); err != nil {
-		r.logger.Error(err, "Failed to delete PVCs by label")
+	if err := vsHandler.DeletePVCs(pvcKeys); err != nil {
+		r.logger.Error(err, "Failed to delete PVCs")
 		return err
 	}
 	r.logger.Info("Successfully deleted PVCs")
 	return nil
 }
 
-// removePVCFinalizers removes finalizers from PVCs (primary only)
-func (r *DeleteReconciler) removePVCFinalizers(vsHandler *volsync.VSHandler) error {
+// removePVCFinalizers removes finalizers from the given PVCs (primary only)
+func (r *DeleteReconciler) removePVCFinalizers(vsHandler *volsync.VSHandler, pvcKeys []types.NamespacedName) error {
 	r.logger.Info("Skipping PVC deletion during VGR delete because replication state is not secondary; removing PVC finalizers instead",
 		"replicationState", r.vgr.Spec.ReplicationState)
 
-	if err := vsHandler.RemoveFinalizersFromPVCsByLabel(); err != nil {
-		r.logger.Error(err, "Failed to remove PVC finalizers by label")
+	if err := vsHandler.RemoveFinalizersFromPVCs(pvcKeys); err != nil {
+		r.logger.Error(err, "Failed to remove PVC finalizers")
 		return err
 	}
 	r.logger.Info("Successfully removed PVC finalizers")
@@ -134,5 +163,3 @@ func (r *DeleteReconciler) removeFinalizer() error {
 	r.logger.Info("Successfully removed finalizer")
 	return nil
 }
-
-// Made with Bob
