@@ -8,6 +8,7 @@ import (
 	volsyncv1alpha1 "github.com/backube/volsync/api/v1alpha1"
 	volrep "github.com/csi-addons/kubernetes-csi-addons/api/replication.storage/v1alpha1"
 	"github.com/go-logr/logr"
+	"github.com/ramendr/mock-storage-operator/internal/volsync"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -83,7 +84,7 @@ func (r *VolumeGroupReplicationReconciler) Reconcile(ctx context.Context, req ct
 	}
 
 	// Log whether this is a global or non-global VGR
-	isGlobal := vgrClass.GetLabels()["ramendr.openshift.io/global"] == "true"
+	isGlobal := vgrClass.GetLabels()[volsync.GlobalVGRClassLabel] == "true"
 	logger.V(1).Info("Processing VGR", "provisioner", vgrClass.Spec.Provisioner, "global", isGlobal)
 
 	// Handle deletion

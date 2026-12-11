@@ -28,6 +28,10 @@ const (
 	// VGROwnerNamespaceLabel is used to label VolSync resources with their owner namespace
 	VGROwnerNamespaceLabel = "volumegroupreplication-owner-namespace"
 
+	// GlobalVGRClassLabel marks a VolumeGroupReplicationClass as backing a single, shared
+	// VolumeGroupReplication used across every app's namespace, rather than one VGR per app.
+	GlobalVGRClassLabel = "ramendr.openshift.io/global"
+
 	// PVCFinalizerName is the finalizer added to PVCs protected by replication
 	PVCFinalizerName = "mock.storage.io/pvc-protection"
 
