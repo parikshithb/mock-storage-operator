@@ -157,6 +157,13 @@ func (v *VSHandler) ReconcileRD(
 		return nil, err
 	}
 
+	// Ensure PVC has required labels, same as the source side: a secondary PVC that never
+	// goes through reconcileRS otherwise never gets these, which leaves
+	// DeletePVCsByLabel/RemoveFinalizersFromPVCsByLabel unable to find it by label on delete.
+	if err := v.ensurePVCLabels(pvcName, pvcNamespace); err != nil {
+		return nil, err
+	}
+
 	// Add finalizer to PVC for protection
 	if err := v.addFinalizerToPVC(pvcName, pvcNamespace); err != nil {
 		l.Error(err, "Failed to add finalizer to PVC")
@@ -1131,13 +1138,15 @@ func (v *VSHandler) RestorePVCFromTemporary(pvcName, pvcNamespace string) error 
 		restoreAnnotations[key] = value
 	}
 
-	// Filter labels - keep only "volumegroupreplication-owner" and "ramendr.openshift.io/consistency-group"
-	pvcLabels := make(map[string]string)
-	if val, ok := tmpPVC.Labels[VGROwnerLabel]; ok {
-		pvcLabels[VGROwnerLabel] = val
-	}
-	if val, ok := tmpPVC.Labels[VGROwnerNamespaceLabel]; ok {
-		pvcLabels[VGROwnerNamespaceLabel] = val
+	// Set owner labels from the live owner rather than copying them from the temporary PVC:
+	// the temporary PVC only ever has what the terminating PVC already carried, so if that
+	// PVC started terminating before this handler's own reconcile had labeled it, the gap
+	// gets frozen into the temp-PVC snapshot and every PVC restored from it thereafter keeps
+	// missing the label DeletePVCsByLabel/RemoveFinalizersFromPVCsByLabel key off of, leaving
+	// the restored PVC's mock.storage.io/pvc-protection finalizer stuck forever on delete.
+	pvcLabels := map[string]string{
+		VGROwnerLabel:          v.owner.GetName(),
+		VGROwnerNamespaceLabel: v.owner.GetNamespace(),
 	}
 	if val, ok := tmpPVC.Labels["ramendr.openshift.io/consistency-group"]; ok {
 		pvcLabels["ramendr.openshift.io/consistency-group"] = val
