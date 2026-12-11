@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	volsyncv1alpha1 "github.com/backube/volsync/api/v1alpha1"
 	"github.com/go-logr/logr"
@@ -36,9 +37,6 @@ const (
 	// SchedulingIntervalMinLength is the minimum length for scheduling interval
 	SchedulingIntervalMinLength = 2
 
-	// CronSpecMaxDayOfMonth is the maximum day of month for cron spec
-	CronSpecMaxDayOfMonth = 28
-
 	// tlsPSKDataSize is the size of the TLS pre-shared key data
 	tlsPSKDataSize = 64
 
@@ -49,8 +47,9 @@ const (
 )
 
 var (
-	// DefaultScheduleCronSpec is the default schedule for replication
-	DefaultScheduleCronSpec = "*/5 * * * *" // Every 5 mins
+	// DefaultSyncInterval is the default interval between manual sync triggers, used when
+	// schedulingInterval is empty or "0m".
+	DefaultSyncInterval = 5 * time.Minute
 
 	// DefaultRsyncServiceType is ClusterIP for use with Submariner
 	DefaultRsyncServiceType corev1.ServiceType = corev1.ServiceTypeClusterIP
@@ -265,6 +264,18 @@ func (v *VSHandler) createOrUpdateRD(
 	op, err := ctrlutil.CreateOrUpdate(v.ctx, v.client, rd, func() error {
 		addVGROwnerLabel(v.owner, rd)
 
+		// Without a trigger, the destination mover runs as a continuous listener for as long
+		// as the RD exists, which keeps the PVC permanently "in use" from Ramen's perspective.
+		// A manual trigger pauses it between syncs instead.
+		manualTrigger, err := v.getManualTriggerValue()
+		if err != nil {
+			l.Error(err, "unable to parse schedulingInterval")
+			return err
+		}
+		rd.Spec.Trigger = &volsyncv1alpha1.ReplicationDestinationTriggerSpec{
+			Manual: manualTrigger,
+		}
+
 		rd.Spec.RsyncTLS = &volsyncv1alpha1.ReplicationDestinationRsyncTLSSpec{
 			ServiceType: serviceType,
 			KeySecret:   &pskSecretName,
@@ -385,14 +396,14 @@ func (v *VSHandler) createOrUpdateRS(
 
 		rs.Spec.SourcePVC = pvcName
 
-		// Set schedule
-		scheduleCronSpec, err := v.getScheduleCronSpec()
+		// Set trigger
+		manualTrigger, err := v.getManualTriggerValue()
 		if err != nil {
 			l.Error(err, "unable to parse schedulingInterval")
 			return err
 		}
 		rs.Spec.Trigger = &volsyncv1alpha1.ReplicationSourceTriggerSpec{
-			Schedule: scheduleCronSpec,
+			Manual: manualTrigger,
 		}
 
 		rs.Spec.RsyncTLS = &volsyncv1alpha1.ReplicationSourceRsyncTLSSpec{
@@ -739,17 +750,31 @@ func (v *VSHandler) addOwnerReference(obj, owner metav1.Object) (bool, error) {
 	return needsUpdate, nil
 }
 
-// getScheduleCronSpec returns the schedule in cron format
-func (v *VSHandler) getScheduleCronSpec() (*string, error) {
+// getSyncInterval returns the interval between manual sync triggers, falling back to
+// DefaultSyncInterval when schedulingInterval is empty or "0m".
+func (v *VSHandler) getSyncInterval() (time.Duration, error) {
 	if v.schedulingInterval != "" && v.schedulingInterval != "0m" {
-		return ConvertSchedulingIntervalToCronSpec(v.schedulingInterval)
+		return ConvertSchedulingIntervalToDuration(v.schedulingInterval)
 	}
 
-	// Use default value if not specified
-	v.log.Info("Warning - scheduling interval is empty/0, using default Schedule for volsync",
-		"DefaultScheduleCronSpec", DefaultScheduleCronSpec)
+	v.log.Info("Warning - scheduling interval is empty/0, using default sync interval for volsync",
+		"DefaultSyncInterval", DefaultSyncInterval)
 
-	return &DefaultScheduleCronSpec, nil
+	return DefaultSyncInterval, nil
+}
+
+// getManualTriggerValue returns a manual trigger value that only changes once per sync
+// interval. Unlike a cron Schedule, a manual trigger pauses the mover once a sync completes
+// and only resumes when this value next changes, instead of running the destination as a
+// continuous listener or racing a cron tick against an in-progress Secondary transition. The
+// source and destination are driven by the same wall-clock-truncated value so they line up.
+func (v *VSHandler) getManualTriggerValue() (string, error) {
+	interval, err := v.getSyncInterval()
+	if err != nil {
+		return "", err
+	}
+
+	return time.Now().UTC().Truncate(interval).Format(time.RFC3339), nil
 }
 
 // Helper functions
@@ -1174,61 +1199,32 @@ func (v *VSHandler) RestorePVCFromTemporary(pvcName, pvcNamespace string) error 
 	return nil
 }
 
-// Made with Bob
-
-// ConvertSchedulingIntervalToCronSpec converts scheduling interval to cron spec
-// Format: <num><m,h,d> where m=minutes, h=hours, d=days
-// Example: "5m" -> "*/5 * * * *", "2h" -> "0 */2 * * *", "1d" -> "0 0 */1 * *"
-func ConvertSchedulingIntervalToCronSpec(schedulingInterval string) (*string, error) {
+// ConvertSchedulingIntervalToDuration converts a scheduling interval to a time.Duration.
+// Format: <num><m,h,d> where m=minutes, h=hours, d=days.
+func ConvertSchedulingIntervalToDuration(schedulingInterval string) (time.Duration, error) {
 	// format needs to have at least 1 number and end with m or h or d
 	if len(schedulingInterval) < SchedulingIntervalMinLength {
-		return nil, fmt.Errorf("scheduling interval %s is invalid", schedulingInterval)
+		return 0, fmt.Errorf("scheduling interval %s is invalid", schedulingInterval)
 	}
 
-	mhd := schedulingInterval[len(schedulingInterval)-1:]
-	mhd = string([]rune(mhd)[0]) // Get first character
-
-	// Convert to lowercase
-	if mhd == "M" {
-		mhd = "m"
-	} else if mhd == "H" {
-		mhd = "h"
-	} else if mhd == "D" {
-		mhd = "d"
-	}
-
+	mhd := strings.ToLower(schedulingInterval[len(schedulingInterval)-1:])
 	num := schedulingInterval[:len(schedulingInterval)-1]
 
 	numInt := 0
-	_, err := fmt.Sscanf(num, "%d", &numInt)
-	if err != nil {
-		return nil, fmt.Errorf("scheduling interval prefix %s cannot be converted to an int value", num)
+	if _, err := fmt.Sscanf(num, "%d", &numInt); err != nil {
+		return 0, fmt.Errorf("scheduling interval prefix %s cannot be converted to an int value", num)
 	}
-
-	var cronSpec string
 
 	switch mhd {
 	case "m":
-		cronSpec = fmt.Sprintf("*/%s * * * *", num)
+		return time.Duration(numInt) * time.Minute, nil
 	case "h":
-		// TODO: cronspec has a max here of 23 hours - do we try to convert into days?
-		cronSpec = fmt.Sprintf("0 */%s * * *", num)
+		return time.Duration(numInt) * time.Hour, nil
 	case "d":
-		if numInt > CronSpecMaxDayOfMonth {
-			// Max # of days in interval we'll allow is 28 - otherwise there are issues converting to a cronspec
-			// which is expected to be a day of the month (1-31).  I.e. if we tried to set to */31 we'd get
-			// every 31st day of the month
-			num = "28"
-		}
-
-		cronSpec = fmt.Sprintf("0 0 */%s * *", num)
+		return time.Duration(numInt) * 24 * time.Hour, nil
 	}
 
-	if cronSpec == "" {
-		return nil, fmt.Errorf("scheduling interval %s is invalid. Unable to parse m/h/d", schedulingInterval)
-	}
-
-	return &cronSpec, nil
+	return 0, fmt.Errorf("scheduling interval %s is invalid. Unable to parse m/h/d", schedulingInterval)
 }
 
 // generateVolSyncReplicationSecret generates a new VolSync replication secret with PSK
