@@ -134,11 +134,25 @@ func (r *SecondaryReconciler) getPVCList() (*corev1.PersistentVolumeClaimList, e
 		return nil, fmt.Errorf("invalid pvcSelector: %w", err)
 	}
 
-	// A global VolumeGroupReplication lives in the operator namespace. Its PVCs
-	// are in the application namespaces, so the selector is matched cluster-wide.
+	listOptions := []client.ListOption{client.MatchingLabelsSelector{Selector: sel}}
+
+	// The selector alone (typically just the storage-level consistency-group) is not enough
+	// to scope to this VGR's own PVCs: multiple per-app VGRs can share the same underlying
+	// StorageClass and so the same consistency-group value. A global VolumeGroupReplication
+	// lives in the operator namespace, with its PVCs spread across every app namespace, so
+	// it must stay matched cluster-wide; but a per-app VGR lives in the very same namespace
+	// as the PVC it owns, so scoping the list to that namespace is enough to isolate it from
+	// every other app's PVCs, with no dependency on any label already being present on the
+	// PVC. Without this, an unscoped match picks up every app's PVC, and whichever VGR
+	// reconciles last stamps its own name onto all of them (including their
+	// ReplicationDestinations), so deleting one app's VGR ends up deleting every other app's
+	// ReplicationDestination too.
+	if r.vgrClass.GetLabels()[volsync.GlobalVGRClassLabel] != "true" {
+		listOptions = append(listOptions, client.InNamespace(r.vgr.Namespace))
+	}
+
 	pvcList := &corev1.PersistentVolumeClaimList{}
-	if err := r.client.List(r.ctx, pvcList,
-		client.MatchingLabelsSelector{Selector: sel}); err != nil {
+	if err := r.client.List(r.ctx, pvcList, listOptions...); err != nil {
 		return nil, err
 	}
 

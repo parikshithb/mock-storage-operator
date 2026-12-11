@@ -14,8 +14,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -84,28 +82,25 @@ func (r *PrimaryReconciler) Reconcile() (ctrl.Result, error) {
 	}
 
 	r.logger.Info("Fetching PersistentVolumeClaims", "pvcSelector", sel)
-	// Phase 4: Get PVC list - filter by selector and owner labels
-	// Start from your existing selector (parsed from the CR)
-	requirements, _ := sel.Requirements()
 
-	// Build a labels.Selector that also includes the VGR owner labels
-	combinedSel := labels.NewSelector()
-	for _, req := range requirements {
-		combinedSel = combinedSel.Add(req)
+	// Phase 4: Get PVC list. The selector alone (typically just the storage-level
+	// consistency-group) is not enough to scope to this VGR's own PVCs: multiple per-app
+	// VGRs can share the same underlying StorageClass and so the same consistency-group
+	// value. A global VolumeGroupReplication lives in the operator namespace, with its PVCs
+	// spread across every app namespace, so it must stay matched cluster-wide; but a per-app
+	// VGR lives in the very same namespace as the PVC it owns, so scoping the list to that
+	// namespace is enough to isolate it from every other app's PVCs, with no dependency on
+	// any label already being present on the PVC. Without this, an unscoped match picks up
+	// every app's PVC, and whichever VGR reconciles last stamps its own name onto all of them
+	// (including their ReplicationSources), so e.g. deleting one app's VGR ends up deleting
+	// every other app's ReplicationSource too.
+	listOptions := []client.ListOption{client.MatchingLabelsSelector{Selector: sel}}
+	if r.vgrClass.GetLabels()[volsync.GlobalVGRClassLabel] != "true" {
+		listOptions = append(listOptions, client.InNamespace(r.vgr.Namespace))
 	}
 
-	ownerReq, _ := labels.NewRequirement(
-		volsync.VGROwnerLabel, selection.Equals, []string{r.vgr.Name},
-	)
-	// nsReq, _ := labels.NewRequirement(
-	// 	volsync.VGROwnerNamespaceLabel, selection.Equals, []string{r.vgr.Namespace},
-	// )
-	combinedSel = combinedSel.Add(*ownerReq)
-
 	pvcList := &corev1.PersistentVolumeClaimList{}
-	if err := r.client.List(r.ctx, pvcList,
-		client.MatchingLabelsSelector{Selector: combinedSel},
-	); err != nil {
+	if err := r.client.List(r.ctx, pvcList, listOptions...); err != nil {
 		return ctrl.Result{}, err
 	}
 
